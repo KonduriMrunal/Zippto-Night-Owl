@@ -11,39 +11,43 @@ st.set_page_config(
     layout="wide"
 )
 
-# Dashboard title
 st.title("🌙 Zippto Night Owl")
 st.subheader("Night Delivery Performance & Business Analytics")
 
 
-# Load processed dataset
+# Load aggregated dashboard dataset
 @st.cache_data
 def load_data():
     data_path = (
         Path(__file__).resolve().parent.parent
         / "data"
-        / "processed"
-        / "dashboard_data.csv"
+        / "public"
+        / "dashboard_summary.csv"
     )
     return pd.read_csv(data_path)
 
 
 df = load_data()
 
-# Convert timestamps to Indian Standard Time
-df["created_at_ist"] = (
-    pd.to_datetime(df["created_at_ist"], utc=True)
-    .dt.tz_convert("Asia/Kolkata")
-)
+# Ensure numeric columns have correct types
+numeric_columns = [
+    "order_hour",
+    "week_number",
+    "total_orders",
+    "total_gmv",
+    "total_margin",
+    "average_gmv",
+    "average_margin",
+    "on_time_orders"
+]
 
-# Create week number from launch date
-launch_date = pd.Timestamp("2026-09-28", tz="Asia/Kolkata")
+for column in numeric_columns:
+    df[column] = pd.to_numeric(df[column], errors="coerce")
 
-df["week_number"] = (
-    (df["created_at_ist"] - launch_date).dt.days // 7
-) + 1
+df["order_hour"] = df["order_hour"].astype(int)
+df["week_number"] = df["week_number"].astype(int)
 
-st.success("Dashboard data loaded successfully!")
+st.success("Aggregated dashboard data loaded successfully!")
 
 
 # Sidebar filters
@@ -52,13 +56,11 @@ st.sidebar.header("Dashboard Filters")
 city_options = ["All"] + sorted(df["city_clean"].unique().tolist())
 
 selected_city = st.sidebar.selectbox(
-    "Select City",
-    city_options
+    "Select City", city_options
 )
 
 selected_period = st.sidebar.selectbox(
-    "Select Time Period",
-    ["All", "Night", "Day"]
+    "Select Time Period", ["All", "Night", "Day"]
 )
 
 hour_bands = {
@@ -72,8 +74,7 @@ hour_bands = {
 }
 
 selected_hour_band = st.sidebar.selectbox(
-    "Select Hour Band",
-    list(hour_bands.keys())
+    "Select Hour Band", list(hour_bands.keys())
 )
 
 selected_group = st.sidebar.selectbox(
@@ -100,11 +101,11 @@ if selected_period != "All":
         filtered_df["time_period"] == selected_period
     ]
 
-if selected_hour_band != "All":
-    start_hour, end_hour = hour_bands[selected_hour_band]
-    filtered_df = filtered_df[
-        filtered_df["order_hour"].between(start_hour, end_hour)
-    ]
+start_hour, end_hour = hour_bands[selected_hour_band]
+
+filtered_df = filtered_df[
+    filtered_df["order_hour"].between(start_hour, end_hour)
+]
 
 if selected_group != "All":
     filtered_df = filtered_df[
@@ -113,86 +114,53 @@ if selected_group != "All":
 
 if selected_week != "All":
     filtered_df = filtered_df[
-        filtered_df["week_number"] == selected_week
+        filtered_df["week_number"] == int(selected_week)
     ]
 
 
-# Calculate key business metrics
-total_orders = len(filtered_df)
-total_gmv = filtered_df["gmv"].sum()
-average_order_value = filtered_df["gmv"].mean()
-average_margin = filtered_df["cm_before_store_cost"].mean()
+# Calculate weighted business metrics
+total_orders = filtered_df["total_orders"].sum()
+total_gmv = filtered_df["total_gmv"].sum()
+total_margin = filtered_df["total_margin"].sum()
+on_time_orders = filtered_df["on_time_orders"].sum()
+
+average_order_value = (
+    total_gmv / total_orders if total_orders else 0
+)
+
+average_margin = (
+    total_margin / total_orders if total_orders else 0
+)
 
 on_time_percentage = (
-    filtered_df["is_on_time"].mean() * 100
-    if total_orders > 0 else 0
-)
-
-customer_order_counts = filtered_df.groupby("customer_id").size()
-
-repeat_customers = (
-    customer_order_counts.ge(2).mean() * 100
-    if len(customer_order_counts) > 0 else 0
+    on_time_orders / total_orders * 100
+    if total_orders else 0
 )
 
 
-# Calculate night margin after fixed store costs
+# Night profitability after fixed store costs
 night_df = filtered_df[
     filtered_df["time_period"] == "Night"
-].copy()
+]
 
-if selected_period == "Day" or selected_hour_band in [
-    "Early Morning (04–07)",
-    "Morning (08–11)",
-    "Afternoon (12–15)",
-    "Evening (16–19)",
-    "Late Evening (20–23)"
-]:
-    night_margin_after_fixed = None
+night_orders = night_df["total_orders"].sum()
+night_margin = night_df["total_margin"].sum()
 
-else:
-    # Fixed store cost per night
-    cost_per_store_night = 2300
+night_margin_after_fixed = None
 
-    # Number of night-enabled stores
-    stores_per_city = 4
+if (
+    selected_period != "Day"
+    and selected_hour_band in ["All", "Night (00–03)"]
+    and night_orders > 0
+):
+    store_count = 16 if selected_city == "All" else 4
+    nights = 56 if selected_week == "All" else 7
 
-    if selected_city == "All":
-        night_store_count = 16
-    else:
-        night_store_count = stores_per_city
+    fixed_cost = store_count * nights * 2300
 
-    # Determine the number of calendar nights in selected period
-    if selected_week == "All":
-        start_date = pd.Timestamp("2026-09-28").date()
-        end_date = df["created_at_ist"].max().date()
-        number_of_nights = (end_date - start_date).days + 1
-    else:
-        week_start = (
-            pd.Timestamp("2026-09-28")
-            + pd.Timedelta(days=(int(selected_week) - 1) * 7)
-        )
-        week_end = week_start + pd.Timedelta(days=6)
-
-        actual_end = df["created_at_ist"].max().date()
-
-        number_of_nights = (
-            min(week_end.date(), actual_end) - week_start.date()
-        ).days + 1
-
-    total_fixed_store_cost = (
-        night_store_count
-        * number_of_nights
-        * cost_per_store_night
-    )
-
-    if len(night_df) > 0:
-        night_margin_after_fixed = (
-            night_df["cm_before_store_cost"].sum()
-            - total_fixed_store_cost
-        ) / len(night_df)
-    else:
-        night_margin_after_fixed = None
+    night_margin_after_fixed = (
+        night_margin - fixed_cost
+    ) / night_orders
 
 
 # Display KPIs
@@ -201,24 +169,36 @@ st.header("📊 Key Business Metrics")
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.metric("Total Orders", f"{total_orders:,}")
+    st.metric("Total Orders", f"{total_orders:,.0f}")
     st.metric("Total GMV", f"₹{total_gmv:,.0f}")
 
 with col2:
     st.metric(
         "Average Order Value",
-        f"₹{average_order_value:,.2f}" if total_orders else "N/A"
+        f"₹{average_order_value:,.2f}"
+        if total_orders else "N/A"
     )
+
     st.metric(
         "Average Margin / Order (Before Fixed Cost)",
-        f"₹{average_margin:,.2f}" if total_orders else "N/A"
+        f"₹{average_margin:,.2f}"
+        if total_orders else "N/A"
     )
 
 with col3:
-    st.metric("On-Time Delivery", f"{on_time_percentage:.2f}%")
-    st.metric("Repeat Customers", f"{repeat_customers:.2f}%")
+    st.metric(
+        "On-Time Delivery",
+        f"{on_time_percentage:.2f}%"
+    )
 
-# Separate night profitability KPI
+    st.metric(
+        "Repeat Customers",
+        "Not available",
+        help="Customer-level identifiers are excluded from this aggregated public dataset."
+    )
+
+
+# Night profitability KPI
 st.subheader("🌙 Night Profitability After Fixed Store Costs")
 
 if night_margin_after_fixed is not None:
@@ -227,16 +207,18 @@ if night_margin_after_fixed is not None:
         f"₹{night_margin_after_fixed:,.2f}"
     )
 else:
-    st.info("Night margin after fixed cost is not applicable to the selected filters.")
+    st.info(
+        "Night profitability is unavailable for these filters."
+    )
 
 
-# Hourly order analysis
+# Orders by hour
 st.header("⏰ Orders by Hour")
 
 hourly_data = (
-    filtered_df.groupby("order_hour")
-    .size()
-    .reset_index(name="total_orders")
+    filtered_df.groupby("order_hour")["total_orders"]
+    .sum()
+    .reset_index()
 )
 
 fig = px.bar(
@@ -255,16 +237,16 @@ fig.update_layout(
     template="plotly_white"
 )
 
-st.plotly_chart(fig, use_container_width=True)
+st.plotly_chart(fig, width="stretch")
 
 
-# City-wise order analysis
+# City-wise orders
 st.header("🏙️ Orders by City")
 
 city_data = (
-    filtered_df.groupby("city_clean")
-    .size()
-    .reset_index(name="total_orders")
+    filtered_df.groupby("city_clean")["total_orders"]
+    .sum()
+    .reset_index()
     .sort_values("total_orders", ascending=False)
 )
 
@@ -273,33 +255,40 @@ city_fig = px.bar(
     x="city_clean",
     y="total_orders",
     title="Order Distribution by City",
-    labels={
-        "city_clean": "City",
-        "total_orders": "Number of Orders"
-    },
-    text="total_orders"
+    text_auto=True
 )
 
 city_fig.update_layout(template="plotly_white")
 
-st.plotly_chart(city_fig, use_container_width=True)
+st.plotly_chart(city_fig, width="stretch")
 
 
-# Night vs Day performance comparison
+# Night vs Day performance
 st.header("🌙 Night vs Day Performance")
 
 period_data = (
     filtered_df.groupby("time_period")
     .agg(
-        total_orders=("order_id", "count"),
-        average_gmv=("gmv", "mean"),
-        average_margin=("cm_before_store_cost", "mean"),
-        on_time_percentage=("is_on_time", "mean")
+        total_orders=("total_orders", "sum"),
+        total_gmv=("total_gmv", "sum"),
+        total_margin=("total_margin", "sum"),
+        on_time_orders=("on_time_orders", "sum")
     )
     .reset_index()
 )
 
-period_data["on_time_percentage"] *= 100
+period_data["average_gmv"] = (
+    period_data["total_gmv"] / period_data["total_orders"]
+)
+
+period_data["average_margin"] = (
+    period_data["total_margin"] / period_data["total_orders"]
+)
+
+period_data["on_time_percentage"] = (
+    period_data["on_time_orders"]
+    / period_data["total_orders"] * 100
+)
 
 period_fig = px.bar(
     period_data,
@@ -319,10 +308,10 @@ period_fig.update_layout(
     showlegend=False
 )
 
-st.plotly_chart(period_fig, use_container_width=True)
+st.plotly_chart(period_fig, width="stretch")
 
 st.subheader("Night vs Day Metrics")
-st.dataframe(period_data, use_container_width=True)
+st.dataframe(period_data, width="stretch")
 
 
 # Weekly order trend
@@ -330,8 +319,8 @@ st.header("📈 Weekly Order Trend")
 
 weekly_data = (
     filtered_df.groupby(["week_number", "time_period"])
-    .size()
-    .reset_index(name="total_orders")
+    ["total_orders"].sum()
+    .reset_index()
 )
 
 weekly_fig = px.line(
@@ -340,67 +329,54 @@ weekly_fig = px.line(
     y="total_orders",
     color="time_period",
     markers=True,
-    title="Weekly Night vs Day Orders",
-    labels={
-        "week_number": "Week Since Launch",
-        "total_orders": "Number of Orders",
-        "time_period": "Time Period"
-    }
+    title="Weekly Night vs Day Orders"
 )
 
 weekly_fig.update_layout(template="plotly_white")
 
-st.plotly_chart(weekly_fig, use_container_width=True)
+st.plotly_chart(weekly_fig, width="stretch")
 
-# City-wise night contribution margin
+
+# City-wise night profitability
 st.header("🏙️ City-wise Night Profitability")
 
-# Filter night orders
-city_night_df = df[df["time_period"] == "Night"].copy()
+city_night_df = df[
+    df["time_period"] == "Night"
+]
 
-# Calculate contribution margin before fixed costs
 city_profitability = (
     city_night_df.groupby("city_clean")
     .agg(
-        night_orders=("order_id", "count"),
-        margin_before_fixed=("cm_before_store_cost", "sum")
+        night_orders=("total_orders", "sum"),
+        margin_before_fixed=("total_margin", "sum")
     )
     .reset_index()
 )
 
-# Each city has 4 night-enabled stores
-# Each store costs ₹2,300 per night
-# Analysis period: 56 nights
-city_profitability["fixed_store_cost"] = 4 * 56 * 2300
+city_profitability["fixed_store_cost"] = (
+    4 * 56 * 2300
+)
 
-# Calculate total margin after fixed costs
 city_profitability["margin_after_fixed"] = (
     city_profitability["margin_before_fixed"]
     - city_profitability["fixed_store_cost"]
 )
 
-# Calculate margin per night order
 city_profitability["margin_per_order"] = (
     city_profitability["margin_after_fixed"]
     / city_profitability["night_orders"]
 )
 
-# Sort from worst to best
 city_profitability = city_profitability.sort_values(
     "margin_per_order"
 )
 
-# Create chart
 city_profit_fig = px.bar(
     city_profitability,
     x="city_clean",
     y="margin_per_order",
     color="margin_per_order",
     title="Night Contribution Margin per Order After Fixed Store Costs",
-    labels={
-        "city_clean": "City",
-        "margin_per_order": "Margin per Night Order (₹)"
-    },
     text_auto=".2f"
 )
 
@@ -409,37 +385,37 @@ city_profit_fig.update_layout(
     showlegend=False
 )
 
-st.plotly_chart(city_profit_fig, use_container_width=True)
+st.plotly_chart(city_profit_fig, width="stretch")
 
-# Display detailed city profitability
 st.subheader("City-wise Night Profitability Details")
 
 st.dataframe(
     city_profitability,
-    use_container_width=True
+    width="stretch"
 )
 
-# Experiment Performance Analysis
 
-# Experiment Performance Analysis
+# Free delivery experiment
 st.header("🧪 Free Delivery Experiment Performance")
 
-# Keep only night orders
 night_experiment_df = df[
     df["time_period"] == "Night"
-].copy()
+]
 
-# Group-wise night order and margin calculations
 experiment_data = (
     night_experiment_df.groupby("experiment_group")
     .agg(
-        total_night_orders=("order_id", "count"),
-        average_margin=("cm_before_store_cost", "mean")
+        total_night_orders=("total_orders", "sum"),
+        total_margin=("total_margin", "sum")
     )
     .reset_index()
 )
 
-# Actual assigned customer counts from experiment assignment
+experiment_data["average_margin"] = (
+    experiment_data["total_margin"]
+    / experiment_data["total_night_orders"]
+)
+
 assigned_counts = {
     "control": 20902,
     "free_delivery": 21098
@@ -449,45 +425,41 @@ experiment_data["assigned_customers"] = (
     experiment_data["experiment_group"].map(assigned_counts)
 )
 
-# Calculate night orders per assigned customer
 experiment_data["night_orders_per_user"] = (
     experiment_data["total_night_orders"]
     / experiment_data["assigned_customers"]
 )
 
-# Calculate percentage lift
-control_rate = experiment_data.loc[
-    experiment_data["experiment_group"] == "control",
-    "night_orders_per_user"
-].iloc[0]
+control_rows = experiment_data[
+    experiment_data["experiment_group"] == "control"
+]
 
-free_delivery_rate = experiment_data.loc[
-    experiment_data["experiment_group"] == "free_delivery",
-    "night_orders_per_user"
-].iloc[0]
+free_delivery_rows = experiment_data[
+    experiment_data["experiment_group"] == "free_delivery"
+]
 
-lift = (
-    (free_delivery_rate - control_rate)
-    / control_rate
-) * 100
+if not control_rows.empty and not free_delivery_rows.empty:
+    control_rate = control_rows["night_orders_per_user"].iloc[0]
+    free_delivery_rate = free_delivery_rows["night_orders_per_user"].iloc[0]
 
-# Display lift
-st.metric(
-    "Night Order Frequency Lift from Free Delivery",
-    f"{lift:.2f}%"
-)
+    lift = (
+        (free_delivery_rate - control_rate)
+        / control_rate
+    ) * 100 if control_rate else 0
 
-# Chart
+    st.metric(
+        "Night Order Frequency Lift from Free Delivery",
+        f"{lift:.2f}%"
+    )
+else:
+    st.warning("Experiment group data is unavailable for this analysis.")
+
 experiment_fig = px.bar(
     experiment_data,
     x="experiment_group",
     y="night_orders_per_user",
     color="experiment_group",
     title="Night Orders per Assigned Customer",
-    labels={
-        "experiment_group": "Experiment Group",
-        "night_orders_per_user": "Night Orders per Customer"
-    },
     text_auto=".4f"
 )
 
@@ -496,15 +468,11 @@ experiment_fig.update_layout(
     showlegend=False
 )
 
-st.plotly_chart(experiment_fig, use_container_width=True)
+st.plotly_chart(experiment_fig, width="stretch")
 
-# Display metrics
 st.subheader("Experiment Group Metrics")
+st.dataframe(experiment_data, width="stretch")
 
-st.dataframe(
-    experiment_data,
-    use_container_width=True
-)
 
 # CFO Executive Summary
 st.header("📋 CFO Executive Summary")
@@ -519,7 +487,6 @@ st.info(
     "fixed store costs."
 )
 
-# Key findings
 st.subheader("🔍 Key Business Findings")
 
 col1, col2, col3 = st.columns(3)
@@ -545,7 +512,6 @@ with col3:
         delta_color="inverse"
     )
 
-# City performance
 st.subheader("🏙️ City Performance")
 
 st.markdown("""
@@ -557,7 +523,6 @@ st.markdown("""
 | Hyderabad | ₹-52.14 |
 """)
 
-# Experiment findings
 st.subheader("🧪 Free Delivery Experiment")
 
 st.markdown("""
@@ -568,7 +533,6 @@ st.markdown("""
 - The weekly lift declined to approximately zero by Week 8.
 """)
 
-# Business risks
 st.subheader("⚠️ Key Business Risks")
 
 st.markdown("""
@@ -578,7 +542,6 @@ st.markdown("""
 4. The experiment's positive order-frequency effect weakened over time.
 """)
 
-# Final recommendation
 st.subheader("💡 CFO Recommendation")
 
 st.success("""
@@ -592,7 +555,7 @@ st.success("""
 """)
 
 st.caption(
-    "Note: Financial figures are based on the cleaned dataset and "
-    "the project's specified cost assumptions. Experiment margins "
-    "are before fixed night store costs."
+    "Financial figures are based on the cleaned dataset and "
+    "the project's specified cost assumptions. "
+    "Customer-level metrics are not recalculated in this public dashboard."
 )

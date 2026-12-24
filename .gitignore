@@ -23,3 +23,5 @@ data/raw/
 
 # Processed data - temporarily exclude until sharing permission is confirmed
 data/processed/dashboard_data.csv
+# Aggregated competition data - do not publish until permission is confirmed
+data/public/
