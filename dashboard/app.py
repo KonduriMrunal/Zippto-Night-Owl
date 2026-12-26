@@ -1,4 +1,6 @@
 
+import requests
+from io import BytesIO
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -15,16 +17,40 @@ st.title("🌙 Zippto Night Owl")
 st.subheader("Night Delivery Performance & Business Analytics")
 
 
-# Load aggregated dashboard dataset
-@st.cache_data
+# Load aggregated dashboard dataset from the private GitHub data repository
+@st.cache_data(ttl=3600)
+# Load aggregated dashboard dataset from the private GitHub data repository
+@st.cache_data(ttl=3600)
 def load_data():
-    data_path = (
-        Path(__file__).resolve().parent.parent
-        / "data"
-        / "public"
-        / "dashboard_summary.csv"
+    token = st.secrets.get("GITHUB_TOKEN")
+
+    if not token:
+        st.error("GitHub access token is missing. Add GITHUB_TOKEN to Streamlit Cloud Secrets.")
+        st.stop()
+
+    url = (
+        "https://api.github.com/repos/"
+        "KonduriMrunal/Zippto-Night-Owl-Data/contents/"
+        "dashboard_summary.csv"
     )
-    return pd.read_csv(data_path)
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github.raw+json",
+    }
+
+    try:
+        response = requests.get(url, headers=headers, timeout=30)
+        response.raise_for_status()
+        return pd.read_csv(BytesIO(response.content))
+
+    except requests.RequestException as error:
+        st.error(f"Could not load the private dashboard dataset: {error}")
+        st.stop()
+
+    except pd.errors.ParserError as error:
+        st.error(f"The dashboard CSV could not be parsed: {error}")
+        st.stop()
 
 
 df = load_data()
